@@ -6,6 +6,7 @@ Arthur is a small Apple-native SwiftUI toast library for iOS 17 and later.
 
 - Success, error, warning, info, and custom SF Symbol styles
 - Safe-area material or optional native Liquid Glass surfaces
+- Geometry-based clearance above persistent lower controls
 - Animated presentation, replacement, floating motion, and swipe-to-dismiss
 - Typed finite and persistent durations with dismissal reasons
 - Pause/resume of finite auto-dismiss during an active drag
@@ -127,6 +128,26 @@ Arthur.configure {
 ```
 
 Finite auto-dismiss pauses during an active drag and resumes with the remaining duration when the drag is cancelled.
+
+## Clearance above bottom controls
+
+Bottom toasts keep the original 12-point spacing from the host's lower edge by
+default. If the app has a persistent lower control such as a native tab bar,
+report its measured clearance from the active content using
+`arthurBottomClearance(_:)`:
+
+```swift
+GeometryReader { content in
+    Color.clear.arthurBottomClearance(
+        max(0, tabViewBottom - content.frame(in: .global).maxY)
+    )
+}
+```
+
+The app should derive `tabViewBottom` from its own SwiftUI layout and report
+zero when the obstruction is hidden, for example while a pushed screen or sheet
+is visible. Preference updates are dynamic; Arthur does not inspect private
+SwiftUI tab bar internals. The modifier has no effect on top-positioned toasts.
 
 ## Dismiss reasons
 

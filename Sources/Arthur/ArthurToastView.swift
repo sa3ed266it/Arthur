@@ -66,7 +66,9 @@ struct ArthurToastView: View {
     @State private var displayedToast: ArthurToast?
     @State private var outgoingContent: ArthurToast?
     @State private var presentationPhase: PresentationPhase = .hidden
-    @State private var isFloating = false
+    @State private var floatingCycleStartDate: Date?
+    @State private var floatingSuspendedAt: Date?
+    @State private var suspendedFloatingOffset: CGFloat = 0
     @State private var dragOffset: CGFloat = 0
     @State private var hasPausedTimerForDrag = false
     @State private var incomingContentVisible = true
@@ -107,6 +109,10 @@ struct ArthurToastView: View {
         return presentationPhase == .visible ? 0 : 4
     }
 
+    private var shouldPauseFloatingTimeline: Bool {
+        reduceMotion || presentationPhase != .visible || floatingCycleStartDate == nil || floatingSuspendedAt != nil
+    }
+
     private var dragScale: CGFloat {
         guard outwardDragDistance > 0 else { return 1 }
         return 1 - min(outwardDragDistance / 100 * 0.03, 0.03)
@@ -123,14 +129,18 @@ struct ArthurToastView: View {
     }
 
     var body: some View {
-        ZStack {
-            if let displayedToast {
-                toastCard(displayedToast)
-                    .scaleEffect(cardScale * dragScale)
-                    .offset(y: cardOffset + dragOffset)
-                    .offset(y: isFloating && presentationPhase == .visible ? 1.5 : 0)
-                    .opacity(cardOpacity * dragOpacity)
-                    .blur(radius: cardBlur)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: shouldPauseFloatingTimeline)) { context in
+            ZStack {
+                if let displayedToast {
+                    toastCard(displayedToast)
+                        .scaleEffect(cardScale)
+                        .offset(y: cardOffset)
+                        .offset(y: floatingOffset(at: context.date))
+                        .scaleEffect(dragScale)
+                        .offset(y: dragOffset)
+                        .opacity(cardOpacity * dragOpacity)
+                        .blur(radius: cardBlur)
+                }
             }
         }
         .task(id: toast?.id) {
@@ -278,18 +288,27 @@ struct ArthurToastView: View {
                 if !hasPausedTimerForDrag, let displayedToast {
                     hasPausedTimerForDrag = true
                     Arthur.pauseAutoDismiss(for: displayedToast.id)
+
+                    let suspendedAt = Date()
+                    suspendedFloatingOffset = floatingOffset(at: suspendedAt)
+                    floatingSuspendedAt = suspendedAt
                 }
-                dragOffset = effectiveDragOffset(value.translation.height)
+
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    dragOffset = effectiveDragOffset(value.translation.height)
+                }
             }
             .onEnded { value in
                 guard presentationPhase == .visible else {
-                    dragOffset = 0
+                    resetDragWithoutAnimation()
                     hasPausedTimerForDrag = false
                     return
                 }
 
                 guard let displayedToast, Arthur.coordinator.currentToast?.id == displayedToast.id else {
-                    dragOffset = 0
+                    resetDragWithoutAnimation()
                     hasPausedTimerForDrag = false
                     return
                 }
@@ -303,12 +322,21 @@ struct ArthurToastView: View {
                 if shouldDismiss {
                     // Keep the interactive position in place while the coordinator
                     // hands off to the existing disappearing lifecycle.
-                    dragOffset = currentOffset
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        dragOffset = currentOffset
+                    }
                     hasPausedTimerForDrag = false
                     dismiss()
                 } else {
-                    withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.82)) {
+                    withAnimation(
+                        .interactiveSpring(response: 0.32, dampingFraction: 0.82),
+                        completionCriteria: .logicallyComplete
+                    ) {
                         dragOffset = 0
+                    } completion: {
+                        resumeFloatingAfterDrag()
                     }
                     Arthur.resumeAutoDismiss(for: displayedToast.id)
                     hasPausedTimerForDrag = false
@@ -328,6 +356,37 @@ struct ArthurToastView: View {
         position == .top ? translation < 0 : translation > 0
     }
 
+    private func floatingOffset(at date: Date) -> CGFloat {
+        guard !reduceMotion else { return 0 }
+        if floatingSuspendedAt != nil { return suspendedFloatingOffset }
+        guard let floatingCycleStartDate else { return 0 }
+
+        let halfCycle: TimeInterval = 2.2
+        let cycle = 2 * halfCycle
+        let elapsed = max(0, date.timeIntervalSince(floatingCycleStartDate))
+            .truncatingRemainder(dividingBy: cycle)
+        let phase = elapsed <= halfCycle ? elapsed / halfCycle : (cycle - elapsed) / halfCycle
+        let easedPhase = phase * phase * (3 - 2 * phase)
+        return 1.5 * easedPhase
+    }
+
+    private func resumeFloatingAfterDrag() {
+        if let suspendedAt = floatingSuspendedAt,
+           let floatingCycleStartDate {
+            self.floatingCycleStartDate = floatingCycleStartDate.addingTimeInterval(Date().timeIntervalSince(suspendedAt))
+        }
+        floatingSuspendedAt = nil
+    }
+
+    private func resetDragWithoutAnimation() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            dragOffset = 0
+            resumeFloatingAfterDrag()
+        }
+    }
+
     @MainActor
     private func reconcilePresentation(with incomingToast: ArthurToast?) async {
         guard !Task.isCancelled else { return }
@@ -339,7 +398,8 @@ struct ArthurToastView: View {
 
             if displayedToast != nil {
                 invalidateContentTransition()
-                isFloating = false
+                floatingCycleStartDate = nil
+                floatingSuspendedAt = nil
                 withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .easeInOut(duration: 0.31)) {
                     presentationPhase = .disappearing
                 }
@@ -353,7 +413,9 @@ struct ArthurToastView: View {
             outgoingContentVisible = false
             outgoingContent = nil
             presentationPhase = .hidden
-            isFloating = false
+            floatingCycleStartDate = nil
+            floatingSuspendedAt = nil
+            suspendedFloatingOffset = 0
             dragOffset = 0
             hasPausedTimerForDrag = false
 
@@ -369,13 +431,11 @@ struct ArthurToastView: View {
             await Task.yield()
             guard !Task.isCancelled else { return }
             guard Arthur.coordinator.currentToast?.id == incomingToast.id else { return }
-            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                isFloating = true
-            }
+            floatingCycleStartDate = Date()
         } else if displayedToast != nil {
             let exitingID = displayedToast?.id
             invalidateContentTransition()
-            isFloating = false
+            floatingCycleStartDate = nil
             withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .easeInOut(duration: 0.31)) {
                 presentationPhase = .disappearing
             }
@@ -385,6 +445,8 @@ struct ArthurToastView: View {
             guard displayedToast?.id == exitingID else { return }
             displayedToast = nil
             presentationPhase = .hidden
+            floatingSuspendedAt = nil
+            suspendedFloatingOffset = 0
             dragOffset = 0
             hasPausedTimerForDrag = false
         }

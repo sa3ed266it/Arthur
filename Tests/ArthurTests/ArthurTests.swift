@@ -137,6 +137,26 @@ final class ArthurTests: XCTestCase {
         XCTAssertEqual(Arthur.coordinator.configuration.surfaceStyle, .glass)
     }
 
+    func testBottomClearancePreferenceTracksVisibleObstructionsAndResetsDynamically() {
+        var clearance = ArthurBottomClearancePreferenceKey.defaultValue
+        ArthurBottomClearancePreferenceKey.reduce(value: &clearance) { 84 }
+        ArthurBottomClearancePreferenceKey.reduce(value: &clearance) { 0 }
+        XCTAssertEqual(clearance, 84)
+
+        clearance = ArthurBottomClearancePreferenceKey.defaultValue
+        ArthurBottomClearancePreferenceKey.reduce(value: &clearance) { 0 }
+        XCTAssertEqual(clearance, 0)
+    }
+
+    func testBottomClearancePreferenceIgnoresInvalidAndNegativeValues() {
+        var clearance = ArthurBottomClearancePreferenceKey.defaultValue
+        ArthurBottomClearancePreferenceKey.reduce(value: &clearance) { -.infinity }
+        XCTAssertEqual(clearance, 0)
+
+        ArthurBottomClearancePreferenceKey.reduce(value: &clearance) { -24 }
+        XCTAssertEqual(clearance, 0)
+    }
+
     func testActionMetadataBelongsToTheCurrentToastAndActionDismissesOnce() {
         var handlerCount = 0
         var reasons: [ArthurDismissReason] = []
