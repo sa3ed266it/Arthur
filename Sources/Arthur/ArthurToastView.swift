@@ -407,8 +407,11 @@ struct ArthurToastView: View {
                 guard !Task.isCancelled else { return }
             }
 
-            guard Arthur.coordinator.currentToast?.id == incomingToast.id else { return }
-            displayedToast = incomingToast
+            guard let latestIncomingToast = ArthurToastPresentationResolver.latestToast(
+                matching: incomingToast,
+                currentToast: Arthur.coordinator.currentToast
+            ) else { return }
+            displayedToast = latestIncomingToast
             incomingContentVisible = true
             outgoingContentVisible = false
             outgoingContent = nil
@@ -528,6 +531,16 @@ private struct ContentSignature: Equatable {
     let subtitle: String?
     let style: ArthurStyle
     let actionTitle: String?
+}
+
+enum ArthurToastPresentationResolver {
+    /// A toast can be updated while another toast is animating out. Resolve the
+    /// captured identity against the coordinator again before displaying it so
+    /// that the entrance uses its latest content and action metadata.
+    static func latestToast(matching capturedToast: ArthurToast, currentToast: ArthurToast?) -> ArthurToast? {
+        guard let currentToast, currentToast.id == capturedToast.id else { return nil }
+        return currentToast
+    }
 }
 
 private struct ArthurToastAccessibilityModifier: ViewModifier {

@@ -81,6 +81,48 @@ final class ArthurTests: XCTestCase {
         XCTAssertEqual(Arthur.coordinator.currentToast?.title, "Second")
     }
 
+    func testReplacementTransitionResolvesLatestToastUpdatedDuringExitWait() throws {
+        var dismissalReasons: [ArthurDismissReason] = []
+        Arthur.info("Previous PDF", duration: .untilDismissed) { reason in
+            dismissalReasons.append(reason)
+        }
+
+        let handle = Arthur.loading("Generating PDF...", onDismiss: { reason in
+            dismissalReasons.append(reason)
+        })
+        let capturedLoadingToast = try XCTUnwrap(Arthur.coordinator.currentToast)
+        let capturedID = capturedLoadingToast.id
+        var actionCount = 0
+
+        // This models an update arriving while reconcilePresentation is awaiting
+        // the previous toast's exit animation.
+        XCTAssertTrue(Arthur.update(
+            handle,
+            to: .success("PDF ready", action: ArthurAction("Open") { actionCount += 1 })
+        ))
+        let currentToast = try XCTUnwrap(Arthur.coordinator.currentToast)
+        XCTAssertTrue(capturedLoadingToast.isLoading)
+        XCTAssertFalse(currentToast.isLoading)
+        XCTAssertEqual(currentToast.id, capturedID)
+
+        let latestDisplayedToast = try XCTUnwrap(ArthurToastPresentationResolver.latestToast(
+            matching: capturedLoadingToast,
+            currentToast: currentToast
+        ))
+
+        XCTAssertEqual(latestDisplayedToast.id, capturedID)
+        XCTAssertEqual(latestDisplayedToast.title, "PDF ready")
+        XCTAssertEqual(latestDisplayedToast.style, .success)
+        XCTAssertFalse(latestDisplayedToast.isLoading)
+        XCTAssertEqual(latestDisplayedToast.actionTitle, "Open")
+        XCTAssertEqual(dismissalReasons, [.replaced])
+
+        Arthur.coordinator.performAction(for: latestDisplayedToast.id)
+        XCTAssertEqual(actionCount, 1)
+        XCTAssertEqual(dismissalReasons, [.replaced, .action])
+        XCTAssertNil(Arthur.coordinator.currentToast)
+    }
+
     func testStaleDismissalCannotDismissReplacement() async throws {
         Arthur.info("First", duration: .seconds(0.03))
         Arthur.success("Second", duration: .seconds(0.15))
